@@ -84,6 +84,7 @@
 #define LWA_ALPHA 0x00000002
 
 #define WM_USER 0x0400
+#define WM_APP 0x8000
 #define WM_COMMAND 0x0111
 #define WM_CONTEXTMENU 0x007B
 #define WM_MOUSEMOVE 0x0200

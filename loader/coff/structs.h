@@ -38,6 +38,16 @@ typedef struct tagPOINT {
   LONG y;
 } POINT, *LPPOINT;
 
+typedef struct tagMSG {
+  HWND hwnd;
+  UINT message;
+  WPARAM wParam;
+  LPARAM lParam;
+  DWORD time;
+  POINT pt;
+  DWORD lPrivate;
+} MSG, *LPMSG;
+
 typedef struct tagRECT {
   LONG left;
   LONG top;

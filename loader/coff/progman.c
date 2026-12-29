@@ -39,12 +39,12 @@ static HWND g_fake_defview;
 typedef HWND(WINAPI *FindWindowW_t)(LPCWSTR, LPCWSTR);
 static FindWindowW_t real_FindWindowW;
 
-static void ensure_fake_progman_family(void) {
-  if (g_fake_progman && IsWindow(g_fake_progman) && g_fake_empty_workerw &&
-      IsWindow(g_fake_empty_workerw)) {
-    return;
-  }
+static BOOL fake_progman_family_alive(void) {
+  return g_fake_progman && IsWindow(g_fake_progman) && g_fake_empty_workerw &&
+         IsWindow(g_fake_empty_workerw);
+}
 
+static void create_fake_progman_family(void) {
   HINSTANCE hinst = GetModuleHandleW(NULL);
   WNDCLASSEXW wc = {0};
   wc.cbSize = sizeof(wc);
@@ -77,6 +77,65 @@ static void ensure_fake_progman_family(void) {
 
   g_fake_empty_workerw = CreateWindowExW(0, L"WorkerW", L"", WS_POPUP, vx, vy,
                                          sw, sh, NULL, NULL, hinst, NULL);
+}
+
+/* Wallpaper Engine parents its wallpaper windows to WorkerW. On Windows that
+ * window belongs to explorer.exe, which always pumps messages. Our stand-ins
+ * live in-process, so they get a thread of their own that does nothing but pump
+ * messages. If they were owned by whichever WE thread first called FindWindowW
+ * (the main thread), a render thread destroying its wallpaper window would
+ * block in DestroyWindow on a message to the main thread while the main thread
+ * waits for that render thread: a deadlock that freezes WE's tray and UI. */
+#define WP_PROGMAN_MSG_RECREATE (WM_APP + 1)
+
+static DWORD g_progman_thread_id;
+static HANDLE g_progman_ready;
+
+static DWORD WINAPI progman_thread_proc(LPVOID arg) {
+  (void)arg;
+  create_fake_progman_family();
+  SetEvent(g_progman_ready);
+
+  MSG msg;
+  while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+    if (msg.hwnd == NULL && msg.message == WP_PROGMAN_MSG_RECREATE) {
+      if (!fake_progman_family_alive()) {
+        create_fake_progman_family();
+      }
+      SetEvent(g_progman_ready);
+      continue;
+    }
+    DispatchMessageW(&msg);
+  }
+  return 0;
+}
+
+static void ensure_fake_progman_family(void) {
+  if (fake_progman_family_alive()) {
+    return;
+  }
+
+  if (!g_progman_thread_id) {
+    g_progman_ready = CreateEventW(NULL, FALSE, FALSE, NULL);
+    HANDLE thread = CreateThread(NULL, 0, progman_thread_proc, NULL, 0,
+                                 &g_progman_thread_id);
+    if (!thread || !g_progman_ready) {
+      debug_log("ensure_fake_progman_family: could not start pump thread, "
+                "creating windows on the calling thread");
+      if (thread) {
+        CloseHandle(thread);
+      }
+      create_fake_progman_family();
+      return;
+    }
+    CloseHandle(thread);
+  } else {
+    PostThreadMessageW(g_progman_thread_id, WP_PROGMAN_MSG_RECREATE, 0, 0);
+  }
+
+  if (WaitForSingleObject(g_progman_ready, 5000) != 0) {
+    debug_log("ensure_fake_progman_family: timed out waiting for pump thread");
+  }
 }
 
 void reassert_workerw_zorder(void) {
