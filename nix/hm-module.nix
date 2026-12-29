@@ -32,7 +32,9 @@ in
 
           Service = {
             ExecStart = wp.execStart;
-            Environment = lib.mapAttrsToList (n: v: "${n}=${v}") wp.environment;
+            # Quote each assignment so values containing spaces survive systemd's
+            # word splitting.
+            Environment = lib.mapAttrsToList (n: v: "\"${n}=${v}\"") wp.environment;
             Restart = "on-failure";
             RestartSec = 5;
           };
