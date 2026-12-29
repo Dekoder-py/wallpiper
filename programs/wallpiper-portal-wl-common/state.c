@@ -84,6 +84,88 @@ static wp_wl_output_t *claim_output_for_position(wp_wl_state_t *state,
   return NULL;
 }
 
+/* The output a window at (geom_x, geom_y) sits on, whether or not some
+ * channel has already claimed it. */
+static wp_wl_output_t *output_at_position(wp_wl_state_t *state,
+                                          int32_t geom_x, int32_t geom_y) {
+  char name[64];
+  if (wp_wl_x11_output_for_position(geom_x, geom_y, name, sizeof(name))) {
+    for (size_t i = 0; i < state->output_count; i++) {
+      wp_wl_output_t *out = &state->outputs[i];
+      if (out->known && strcmp(out->name, name) == 0) {
+        return out;
+      }
+    }
+  }
+  for (size_t i = 0; i < state->output_count; i++) {
+    wp_wl_output_t *out = &state->outputs[i];
+    if (out->known && out->x == geom_x && out->y == geom_y) {
+      return out;
+    }
+  }
+  return NULL;
+}
+
+/* Drop an output's channel binding and the capture buffers registered on it,
+ * so another channel can claim it. */
+static void release_output_binding(wp_wl_output_t *out) {
+  out->has_bound_channel = false;
+  out->has_current_source = false;
+  out->frame_loop_running = false;
+  for (size_t j = 0; j < WP_WL_CAPTURE_SLOT_COUNT; j++) {
+    if (out->slots[j].in_use) {
+      wl_buffer_destroy(out->slots[j].buffer);
+      close(out->slots[j].fd);
+      out->slots[j].in_use = false;
+    }
+  }
+}
+
+/* Wallpaper Engine can create a monitor's window on one output and then
+ * recreate its swapchain on another (it does this at startup with more than
+ * one monitor). A channel is bound to an output on first registration, so
+ * follow the window when a later registration reports a different position. */
+static wp_wl_output_t *rebind_if_moved(wp_wl_state_t *state,
+                                       wp_wl_output_t *out, uint32_t channel,
+                                       int32_t geom_x, int32_t geom_y) {
+  wp_wl_output_t *want = output_at_position(state, geom_x, geom_y);
+  if (!want || want == out) {
+    return out;
+  }
+  if (want->has_bound_channel) {
+    printf("[socket] output=%p at (%d,%d) released by channel %u, which "
+           "moved away\n",
+           (void *)want->output, want->x, want->y, want->bound_channel);
+    release_output_binding(want);
+  }
+  release_output_binding(out);
+  want->has_bound_channel = true;
+  want->bound_channel = channel;
+  printf("[socket] channel %u moved from output=%p (%d,%d) to output=%p "
+         "(%d,%d)\n",
+         channel, (void *)out->output, out->x, out->y, (void *)want->output,
+         want->x, want->y);
+  return want;
+}
+
+/* Wallpaper Engine replaces a monitor's wallpaper window (and so starts a new
+ * capture channel) when the wallpaper changes, and the old window's channel
+ * stops presenting without telling us. A new channel whose window sits on an
+ * output that another channel holds is that replacement: hand it the output. */
+static wp_wl_output_t *take_over_output(wp_wl_state_t *state, uint32_t channel,
+                                        int32_t geom_x, int32_t geom_y) {
+  wp_wl_output_t *want = output_at_position(state, geom_x, geom_y);
+  if (!want || !want->has_bound_channel || want->bound_channel == channel) {
+    return NULL;
+  }
+  printf("[socket] channel %u takes over output=%p (%d,%d) from channel %u\n",
+         channel, (void *)want->output, want->x, want->y, want->bound_channel);
+  release_output_binding(want);
+  want->has_bound_channel = true;
+  want->bound_channel = channel;
+  return want;
+}
+
 static bool all_outputs_known(wp_wl_state_t *state) {
   for (size_t i = 0; i < state->output_count; i++) {
     if (!state->outputs[i].known) {
@@ -147,6 +229,12 @@ static bool try_register_buf(wp_wl_state_t *state, uint32_t channel,
   uint32_t local_idx = wire_slot % WP_WL_CAPTURE_SLOT_COUNT;
 
   wp_wl_output_t *out = wp_wl_find_output_for_channel(state, channel);
+  if (out && has_geometry) {
+    out = rebind_if_moved(state, out, channel, geom_x, geom_y);
+  }
+  if (!out && has_geometry) {
+    out = take_over_output(state, channel, geom_x, geom_y);
+  }
   if (!out) {
     if (has_geometry) {
       out = claim_output_for_position(state, channel, geom_x, geom_y);
