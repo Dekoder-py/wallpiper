@@ -68,6 +68,9 @@ bool wp_ctl_request_encode(wp_ctl_request_t request, char *out,
   case WP_CTL_REQUEST_CURSOR_POS:
     text = "CURSOR_POS\n";
     break;
+  case WP_CTL_REQUEST_ACTIVE_WINDOW:
+    text = "ACTIVE_WINDOW\n";
+    break;
   case WP_CTL_REQUEST_PING:
     text = "PING\n";
     break;
@@ -105,6 +108,8 @@ bool wp_ctl_request_parse(const char *line, wp_ctl_request_t *out) {
     *out = WP_CTL_REQUEST_DEBUG_OFF;
   } else if (strcmp(buf, "CURSOR_POS") == 0) {
     *out = WP_CTL_REQUEST_CURSOR_POS;
+  } else if (strcmp(buf, "ACTIVE_WINDOW") == 0) {
+    *out = WP_CTL_REQUEST_ACTIVE_WINDOW;
   } else if (strcmp(buf, "PING") == 0) {
     *out = WP_CTL_REQUEST_PING;
   } else if (strcmp(buf, "RENDER_NODE") == 0) {
@@ -177,6 +182,11 @@ bool wp_ctl_response_encode(const wp_ctl_response_t *response, char *out,
     n = snprintf(out, out_len, "CURSOR_POS %d %d\n", response->cursor_x,
                  response->cursor_y);
     break;
+  case WP_CTL_RESPONSE_ACTIVE_WINDOW:
+    n = snprintf(out, out_len, "ACTIVE_WINDOW %d %d %d\n",
+                 response->window_active ? 1 : 0, response->window_x,
+                 response->window_y);
+    break;
   case WP_CTL_RESPONSE_RENDER_NODE:
     n = snprintf(out, out_len, "RENDER_NODE %u %u\n",
                  response->render_node_major, response->render_node_minor);
@@ -226,6 +236,17 @@ bool wp_ctl_response_parse(const char *line, wp_ctl_response_t *out) {
     out->tag = WP_CTL_RESPONSE_CURSOR_POS;
     out->cursor_x = x;
     out->cursor_y = y;
+    return true;
+  }
+  if (strncmp(buf, "ACTIVE_WINDOW ", 14) == 0) {
+    int active, x, y;
+    if (sscanf(buf + 14, "%d %d %d", &active, &x, &y) != 3) {
+      return false;
+    }
+    out->tag = WP_CTL_RESPONSE_ACTIVE_WINDOW;
+    out->window_active = active != 0;
+    out->window_x = x;
+    out->window_y = y;
     return true;
   }
   if (strncmp(buf, "RENDER_NODE ", 12) == 0) {
@@ -377,6 +398,8 @@ struct wp_ctl_listener {
 
   wp_ctl_cursor_pos_fn cursor_fn;
   void *cursor_ctx;
+  wp_ctl_active_window_fn active_window_fn;
+  void *active_window_ctx;
 
   pthread_mutex_t mutex;
   pthread_cond_t cond;
@@ -442,6 +465,15 @@ static void *ctl_listener_thread_main(void *arg) {
     wp_ctl_response_t response;
     if (request == WP_CTL_REQUEST_CURSOR_POS && listener->cursor_fn) {
       listener->cursor_fn(listener->cursor_ctx, &response);
+    } else if (request == WP_CTL_REQUEST_ACTIVE_WINDOW) {
+      if (listener->active_window_fn) {
+        listener->active_window_fn(listener->active_window_ctx, &response);
+      } else {
+        memset(&response, 0, sizeof(response));
+        response.tag = WP_CTL_RESPONSE_ERR;
+        snprintf(response.err, sizeof(response.err), "%s",
+                 "active window not supported by this portal");
+      }
     } else {
       pthread_mutex_lock(&listener->mutex);
       listener->pending_request = request;
@@ -547,6 +579,16 @@ wp_ctl_listener_t *wp_ctl_listener_start(const char *portal_name,
   }
 
   return listener;
+}
+
+void wp_ctl_listener_set_active_window_fn(wp_ctl_listener_t *listener,
+                                          wp_ctl_active_window_fn fn,
+                                          void *ctx) {
+  if (!listener) {
+    return;
+  }
+  listener->active_window_ctx = ctx;
+  listener->active_window_fn = fn;
 }
 
 void wp_ctl_listener_stop(wp_ctl_listener_t *listener) {

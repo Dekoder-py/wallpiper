@@ -310,6 +310,12 @@ void wp_renderer_spawn(void) {
       setenv("WALLPIPER_CURSOR_POS_FILE", cursor_path, 1);
     }
 
+    char active_window_path[1024];
+    if (wp_active_window_path(active_window_path, sizeof(active_window_path))) {
+      unlink(active_window_path);
+      setenv("WALLPIPER_ACTIVE_WINDOW_FILE", active_window_path, 1);
+    }
+
     char win_path[1024];
     char win_out[1030];
     if (wp_tray_icon_path(win_path, sizeof(win_path)) &&

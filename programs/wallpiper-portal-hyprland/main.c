@@ -161,7 +161,9 @@ static char *hypr_socket_path(void) {
   return path;
 }
 
-static bool query_cursor_pos(int32_t *out_x, int32_t *out_y) {
+/* Sends one request to Hyprland's IPC socket and reads the whole reply. */
+static bool hypr_request(const char *request, char *response,
+                         size_t response_len) {
   char *path = hypr_socket_path();
   if (!path) {
     return false;
@@ -191,34 +193,78 @@ static bool query_cursor_pos(int32_t *out_x, int32_t *out_y) {
   setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
-  const char *request = "cursorpos";
   if (write(sock, request, strlen(request)) != (ssize_t)strlen(request)) {
     close(sock);
     return false;
   }
 
-  char response[128];
   size_t total = 0;
-  for (;;) {
-    ssize_t n = read(sock, response + total, sizeof(response) - 1 - total);
+  while (total < response_len - 1) {
+    ssize_t n = read(sock, response + total, response_len - 1 - total);
     if (n <= 0) {
       break;
     }
     total += (size_t)n;
-    if (total >= sizeof(response) - 1) {
-      break;
-    }
   }
   close(sock);
   response[total] = '\0';
+  return total > 0;
+}
 
+static bool query_cursor_pos(int32_t *out_x, int32_t *out_y) {
+  char response[128];
   int x, y;
-  if (sscanf(response, "%d, %d", &x, &y) != 2) {
+  if (!hypr_request("cursorpos", response, sizeof(response)) ||
+      sscanf(response, "%d, %d", &x, &y) != 2) {
     return false;
   }
   *out_x = x;
   *out_y = y;
   return true;
+}
+
+/* Wallpaper Engine's own windows (its UI) run under this class. */
+#define WE_WINDOW_CLASS "steam_app_431960"
+
+static bool query_active_window(wp_ctl_response_t *out) {
+  char response[16384];
+  if (!hypr_request("j/activewindow", response, sizeof(response))) {
+    return false;
+  }
+
+  cJSON *window = cJSON_Parse(response);
+  if (!cJSON_IsObject(window)) {
+    cJSON_Delete(window);
+    return false;
+  }
+
+  /* Hyprland replies with an empty object when no window has focus. */
+  cJSON *class = cJSON_GetObjectItem(window, "class");
+  cJSON *at = cJSON_GetObjectItem(window, "at");
+  cJSON *size = cJSON_GetObjectItem(window, "size");
+  if (cJSON_GetArraySize(at) == 2 && cJSON_GetArraySize(size) == 2 &&
+      !(cJSON_IsString(class) &&
+        strcmp(class->valuestring, WE_WINDOW_CLASS) == 0)) {
+    out->window_active = true;
+    out->window_x = cJSON_GetArrayItem(at, 0)->valueint +
+                    cJSON_GetArrayItem(size, 0)->valueint / 2;
+    out->window_y = cJSON_GetArrayItem(at, 1)->valueint +
+                    cJSON_GetArrayItem(size, 1)->valueint / 2;
+  }
+  cJSON_Delete(window);
+  return true;
+}
+
+static void active_window_fn(void *ctx, wp_ctl_response_t *out) {
+  (void)ctx;
+  memset(out, 0, sizeof(*out));
+
+  if (query_active_window(out)) {
+    out->tag = WP_CTL_RESPONSE_ACTIVE_WINDOW;
+  } else {
+    out->tag = WP_CTL_RESPONSE_ERR;
+    snprintf(out->err, sizeof(out->err), "%s", "active window unavailable");
+  }
 }
 
 static void cursor_pos_fn(void *ctx, wp_ctl_response_t *out) {
@@ -243,6 +289,7 @@ int main(void) {
       .try_geometry = try_detect_geometry,
       .cursor_pos = cursor_pos_fn,
       .cursor_ctx = NULL,
+      .active_window = active_window_fn,
   };
   wp_wl_portal_run(&config);
   return 0;

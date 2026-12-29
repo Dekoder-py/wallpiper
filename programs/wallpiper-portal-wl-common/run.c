@@ -230,6 +230,8 @@ void wp_wl_portal_run(const wp_wl_portal_config_t *config) {
   state.capture_fd = wp_bind_capture_socket();
   state.ctl_listener = wp_ctl_listener_start(
       config->portal_name, config->cursor_pos, config->cursor_ctx);
+  wp_ctl_listener_set_active_window_fn(state.ctl_listener,
+                                       config->active_window, NULL);
 
   for (;;) {
     wl_display_dispatch_pending(state.display);

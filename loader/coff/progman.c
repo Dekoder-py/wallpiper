@@ -23,6 +23,7 @@
 
 #include "progman.h"
 #include "cursor.h"
+#include "foreground.h"
 #include "ipc_triggers.h"
 #include "menu.h"
 #include "pe_iat.h"
@@ -77,6 +78,8 @@ static void create_fake_progman_family(void) {
 
   g_fake_empty_workerw = CreateWindowExW(0, L"WorkerW", L"", WS_POPUP, vx, vy,
                                          sw, sh, NULL, NULL, hinst, NULL);
+
+  create_fake_app_window();
 }
 
 /* Wallpaper Engine parents its wallpaper windows to WorkerW. On Windows that
@@ -185,5 +188,6 @@ void install_progman_hook(void) {
   install_wait_hooks();
   install_spawn_hooks();
   install_cursor_hooks();
+  install_foreground_hooks();
   install_window_visibility_hooks();
 }

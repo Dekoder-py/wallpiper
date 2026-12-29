@@ -34,6 +34,8 @@
 #include <unistd.h>
 
 #define CURSOR_POLL_INTERVAL_US 16000
+/* Focus changes far less often than the cursor moves: about every 200ms. */
+#define ACTIVE_WINDOW_POLL_TICKS 12
 
 #define TARGET_PROCESS_WAIT_ATTEMPTS 50
 #define TARGET_PROCESS_WAIT_INTERVAL_US 100000
@@ -50,7 +52,7 @@ static bool ctl_socket_path(char *out, size_t out_len) {
   return n > 0 && (size_t)n < out_len;
 }
 
-static bool query_cursor_pos(int *x, int *y) {
+static bool query_portal(const char *cmd, char *buf, size_t buf_len) {
   char path[256];
   if (!ctl_socket_path(path, sizeof(path))) {
     return false;
@@ -75,16 +77,15 @@ static bool query_cursor_pos(int *x, int *y) {
     return false;
   }
 
-  static const char cmd[] = "CURSOR_POS\n";
-  if (write(sock, cmd, sizeof(cmd) - 1) != (ssize_t)(sizeof(cmd) - 1)) {
+  size_t cmd_len = strlen(cmd);
+  if (write(sock, cmd, cmd_len) != (ssize_t)cmd_len) {
     close(sock);
     return false;
   }
 
-  char buf[64];
   size_t total = 0;
-  while (total < sizeof(buf) - 1) {
-    ssize_t n = read(sock, buf + total, sizeof(buf) - 1 - total);
+  while (total < buf_len - 1) {
+    ssize_t n = read(sock, buf + total, buf_len - 1 - total);
     if (n <= 0) {
       break;
     }
@@ -93,11 +94,23 @@ static bool query_cursor_pos(int *x, int *y) {
   close(sock);
   buf[total] = '\0';
 
-  return sscanf(buf, "CURSOR_POS %d %d", x, y) == 2;
+  return total > 0;
 }
 
-static int open_output_file(void) {
-  const char *path = getenv("WALLPIPER_CURSOR_POS_FILE");
+static bool query_cursor_pos(int *x, int *y) {
+  char buf[64];
+  return query_portal("CURSOR_POS\n", buf, sizeof(buf)) &&
+         sscanf(buf, "CURSOR_POS %d %d", x, y) == 2;
+}
+
+static bool query_active_window(int *active, int *x, int *y) {
+  char buf[128];
+  return query_portal("ACTIVE_WINDOW\n", buf, sizeof(buf)) &&
+         sscanf(buf, "ACTIVE_WINDOW %d %d %d", active, x, y) == 3;
+}
+
+static int open_output_file(const char *env_name) {
+  const char *path = getenv(env_name);
   if (!path || path[0] == '\0') {
     return -1;
   }
@@ -176,19 +189,30 @@ static void *cursor_forward_thread(void *arg) {
     usleep(TARGET_PROCESS_WAIT_INTERVAL_US);
   }
 
-  int fd = open_output_file();
+  int fd = open_output_file("WALLPIPER_CURSOR_POS_FILE");
   if (fd < 0) {
     wp_log("cursor forward: WALLPIPER_CURSOR_POS_FILE not set or unopenable, "
            "disabled");
     return NULL;
   }
 
-  for (;;) {
+  int active_window_fd = open_output_file("WALLPIPER_ACTIVE_WINDOW_FILE");
+
+  for (unsigned tick = 0;; tick++) {
     int x, y;
     if (query_cursor_pos(&x, &y)) {
       int32_t payload[2] = {(int32_t)x, (int32_t)y};
       if (pwrite(fd, payload, sizeof(payload), 0) != (ssize_t)sizeof(payload)) {
         wp_log("cursor forward: pwrite failed");
+      }
+    }
+    int active;
+    if (active_window_fd >= 0 && tick % ACTIVE_WINDOW_POLL_TICKS == 0 &&
+        query_active_window(&active, &x, &y)) {
+      int32_t payload[3] = {(int32_t)active, (int32_t)x, (int32_t)y};
+      if (pwrite(active_window_fd, payload, sizeof(payload), 0) !=
+          (ssize_t)sizeof(payload)) {
+        wp_log("active window forward: pwrite failed");
       }
     }
     usleep(CURSOR_POLL_INTERVAL_US);

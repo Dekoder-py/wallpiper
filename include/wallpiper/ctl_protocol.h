@@ -35,6 +35,7 @@ typedef enum {
   WP_CTL_REQUEST_DEBUG_ON,
   WP_CTL_REQUEST_DEBUG_OFF,
   WP_CTL_REQUEST_CURSOR_POS,
+  WP_CTL_REQUEST_ACTIVE_WINDOW,
   WP_CTL_REQUEST_PING,
   WP_CTL_REQUEST_CAPTURE,
   WP_CTL_REQUEST_RENDER_NODE,
@@ -47,6 +48,7 @@ typedef enum {
   WP_CTL_RESPONSE_ERR,
   WP_CTL_RESPONSE_GEOMETRY,
   WP_CTL_RESPONSE_CURSOR_POS,
+  WP_CTL_RESPONSE_ACTIVE_WINDOW,
   WP_CTL_RESPONSE_RENDER_NODE,
 } wp_ctl_response_tag_t;
 
@@ -56,6 +58,11 @@ typedef struct {
   wp_monitor_geometry_t geometry;
   int32_t cursor_x;
   int32_t cursor_y;
+  /* Whether an application window (not the desktop, and not Wallpaper
+   * Engine's own UI) has focus, and the point at its center. */
+  bool window_active;
+  int32_t window_x;
+  int32_t window_y;
   uint32_t render_node_major;
   uint32_t render_node_minor;
 } wp_ctl_response_t;
@@ -81,10 +88,15 @@ bool wp_send_ctl_capture_request(const char *portal_name, uint32_t channel,
 
 typedef struct wp_ctl_listener wp_ctl_listener_t;
 typedef void (*wp_ctl_cursor_pos_fn)(void *ctx, wp_ctl_response_t *out);
+typedef void (*wp_ctl_active_window_fn)(void *ctx, wp_ctl_response_t *out);
 
 wp_ctl_listener_t *wp_ctl_listener_start(const char *portal_name,
                                          wp_ctl_cursor_pos_fn cursor_fn,
                                          void *cursor_ctx);
+/* Optional. Without it, ACTIVE_WINDOW requests are answered with an error. */
+void wp_ctl_listener_set_active_window_fn(wp_ctl_listener_t *listener,
+                                          wp_ctl_active_window_fn fn,
+                                          void *ctx);
 void wp_ctl_listener_stop(wp_ctl_listener_t *listener);
 
 bool wp_ctl_listener_poll(wp_ctl_listener_t *listener,

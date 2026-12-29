@@ -37,6 +37,7 @@ typedef struct {
   wp_wl_try_geometry_fn try_geometry;
   wp_ctl_cursor_pos_fn cursor_pos;
   void *cursor_ctx;
+  wp_ctl_active_window_fn active_window;
 } wp_wl_portal_config_t;
 
 void wp_wl_portal_run(const wp_wl_portal_config_t *config);
