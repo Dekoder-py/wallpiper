@@ -41,6 +41,10 @@ We welcome additional packaging submissions, all related packaging logic resides
 
 Get it from the [AUR](https://aur.archlinux.org/packages/wallpiper), or compile [manually below](##building-from-source). 
 
+### NixOS / home-manager
+
+A flake with a home-manager module (`programs.wallpiper.enable`) and a NixOS module is included. See [docs/NIXOS.md](./docs/NIXOS.md).
+
 
 ## Building from source[^4]
 

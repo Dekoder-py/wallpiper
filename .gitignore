@@ -6,3 +6,5 @@ wallpiper-portal-gnome/native/.cache/
 /.releaserc.json
 
 start-wallpiper.sh
+result
+result-*
