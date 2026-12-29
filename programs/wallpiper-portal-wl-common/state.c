@@ -31,6 +31,15 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+static wp_wl_output_t *first_output(wp_wl_state_t *state) {
+  for (size_t i = 0; i < state->output_count; i++) {
+    if (state->outputs[i].output) {
+      return &state->outputs[i];
+    }
+  }
+  return NULL;
+}
+
 static wp_wl_output_t *find_output_by_name(wp_wl_state_t *state,
                                            const char *name) {
   if (name[0] == '\0') {
@@ -168,7 +177,7 @@ static wp_wl_output_t *take_over_output(wp_wl_state_t *state, uint32_t channel,
 
 static bool all_outputs_known(wp_wl_state_t *state) {
   for (size_t i = 0; i < state->output_count; i++) {
-    if (!state->outputs[i].known) {
+    if (state->outputs[i].output && !state->outputs[i].known) {
       return false;
     }
   }
@@ -300,6 +309,16 @@ static void handle_buf(wp_wl_state_t *state, uint32_t wire_slot, uint32_t width,
     return;
   }
 
+  /* A buffer is only announced once per swapchain, so this one replaces
+   * whatever is still parked for the channel. */
+  for (uint32_t i = 0; i < WP_WL_CAPTURE_SLOT_COUNT; i++) {
+    wp_wl_pending_buf_t *old = &state->pending_bufs[channel][i];
+    if (old->pending && old->parked) {
+      close(old->fd);
+      old->pending = false;
+    }
+  }
+
   if (try_register_buf(state, channel, wire_slot, width, height, format,
                        stride, modifier, has_geometry, geom_x, geom_y, fd)) {
     return;
@@ -329,12 +348,106 @@ static void handle_buf(wp_wl_state_t *state, uint32_t wire_slot, uint32_t width,
          channel, width, height);
 }
 
+/* Move an unplugged output's capture buffers to the pending list. Wallpaper
+ * Engine keeps presenting to that monitor's swapchain and never announces its
+ * buffers again, so they are needed if a monitor is plugged back in. */
+void wp_wl_park_output_buffers(wp_wl_output_t *out) {
+  wp_wl_state_t *state = out->state;
+
+  for (uint32_t i = 0; i < WP_WL_CAPTURE_SLOT_COUNT; i++) {
+    wp_wl_slot_t *slot = &out->slots[i];
+    if (!slot->in_use) {
+      continue;
+    }
+    wl_buffer_destroy(slot->buffer);
+    slot->in_use = false;
+
+    wp_wl_pending_buf_t *pending = &state->pending_bufs[out->bound_channel][i];
+    if (pending->pending) {
+      /* Already superseded by a newer buffer. */
+      close(slot->fd);
+      continue;
+    }
+    *pending = (wp_wl_pending_buf_t){
+        .pending = true,
+        .channel = out->bound_channel,
+        .wire_slot = slot->slot,
+        .width = slot->width,
+        .height = slot->height,
+        .format = slot->format,
+        .stride = slot->stride,
+        .modifier = slot->modifier,
+        .fd = slot->fd,
+        .parked = true,
+    };
+    snprintf(pending->parked_output, sizeof(pending->parked_output), "%s",
+             out->name);
+  }
+
+  if (out->current_shm_buffer) {
+    wl_buffer_destroy(out->current_shm_buffer);
+    out->current_shm_buffer = NULL;
+  }
+  if (out->current_shm_pool) {
+    wl_shm_pool_destroy(out->current_shm_pool);
+    out->current_shm_pool = NULL;
+  }
+  if (out->has_current_source && out->current_source.kind == WP_WL_SOURCE_SHM) {
+    close(out->current_source.fd);
+  }
+  out->has_current_source = false;
+  out->has_bound_channel = false;
+}
+
+static bool output_has_parked_channel(wp_wl_state_t *state, const char *name) {
+  for (uint32_t channel = 0; channel < WP_WL_MAX_CAPTURE_CHANNELS; channel++) {
+    for (uint32_t i = 0; i < WP_WL_CAPTURE_SLOT_COUNT; i++) {
+      const wp_wl_pending_buf_t *pending = &state->pending_bufs[channel][i];
+      if (pending->pending && pending->parked &&
+          strcmp(pending->parked_output, name) == 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/* Find a free output for a parked channel: the one it was on, or else any that
+ * no other parked channel is waiting for (docks can rename a connector). It
+ * never takes an output from a channel that is being displayed. */
+static bool claim_output_for_parked(wp_wl_state_t *state,
+                                    const wp_wl_pending_buf_t *pending) {
+  if (wp_wl_find_output_for_channel(state, pending->channel)) {
+    return true;
+  }
+  wp_wl_output_t *out = find_output_by_name(state, pending->parked_output);
+  for (size_t i = 0; !out && i < state->output_count; i++) {
+    wp_wl_output_t *candidate = &state->outputs[i];
+    if (candidate->known && !candidate->has_bound_channel &&
+        !output_has_parked_channel(state, candidate->name)) {
+      out = candidate;
+    }
+  }
+  if (!out) {
+    return false;
+  }
+  out->has_bound_channel = true;
+  out->bound_channel = pending->channel;
+  printf("[socket] channel %u, last on \"%s\", resumed on output=%p \"%s\"\n",
+         pending->channel, pending->parked_output, (void *)out->output,
+         out->name);
+  return true;
+}
+
 void wp_wl_retry_pending_bufs(wp_wl_state_t *state) {
   for (uint32_t channel = 0; channel < WP_WL_MAX_CAPTURE_CHANNELS; channel++) {
     for (uint32_t local_idx = 0; local_idx < WP_WL_CAPTURE_SLOT_COUNT;
         local_idx++) {
       wp_wl_pending_buf_t *pending = &state->pending_bufs[channel][local_idx];
       if (!pending->pending) {
+        continue;
+      }
+      if (pending->parked && !claim_output_for_parked(state, pending)) {
         continue;
       }
       if (try_register_buf(state, pending->channel, pending->wire_slot,
@@ -351,10 +464,17 @@ void wp_wl_retry_pending_bufs(wp_wl_state_t *state) {
 void wp_wl_set_current_source(wp_wl_output_t *out, wp_wl_source_t source) {
   out->current_source = source;
   out->has_current_source = true;
-  if (!out->frame_loop_running) {
-    out->frame_loop_running = true;
-    wp_wl_refresh_buffer(out);
+  wp_wl_start_frame_loop(out);
+}
+
+void wp_wl_start_frame_loop(wp_wl_output_t *out) {
+  /* Attaching a buffer before the first configure is a protocol error; the
+   * configure handler calls this again. */
+  if (out->frame_loop_running || !out->surface || !out->configured) {
+    return;
   }
+  out->frame_loop_running = true;
+  wp_wl_refresh_buffer(out);
 }
 
 void wp_wl_handle_capture_event(wp_wl_state_t *state,
@@ -392,7 +512,8 @@ void wp_wl_handle_capture_event(wp_wl_state_t *state,
     break;
   }
   case WP_CAPTURE_EVENT_SHM: {
-    if (state->output_count == 0) {
+    wp_wl_output_t *primary = first_output(state);
+    if (!primary) {
       close(event->fds[0]);
       break;
     }
@@ -403,7 +524,7 @@ void wp_wl_handle_capture_event(wp_wl_state_t *state,
         .height = event->height,
         .stride = event->stride,
     };
-    wp_wl_set_current_source(&state->outputs[0], source);
+    wp_wl_set_current_source(primary, source);
     break;
   }
   }
@@ -454,7 +575,7 @@ void wp_wl_detach(wp_wl_state_t *state) {
 }
 
 void wp_wl_refresh_buffer(wp_wl_output_t *out) {
-  if (!out->surface || !out->has_current_source) {
+  if (!out->surface || !out->configured || !out->has_current_source) {
     return;
   }
 
@@ -529,6 +650,16 @@ void wp_wl_set_debug_enabled(wp_wl_state_t *state, bool enabled) {
   printf("[ctl] debug overlay -> %s\n", enabled ? "true" : "false");
 }
 
+void wp_wl_destroy_debug_surface(wp_wl_state_t *state) {
+  if (!state->debug_surface) {
+    return;
+  }
+  wl_subsurface_destroy(state->debug_subsurface);
+  state->debug_subsurface = NULL;
+  wl_surface_destroy(state->debug_surface);
+  state->debug_surface = NULL;
+}
+
 void wp_wl_ensure_debug_surface(wp_wl_state_t *state) {
   if (state->debug_surface) {
     return;
@@ -537,7 +668,7 @@ void wp_wl_ensure_debug_surface(wp_wl_state_t *state) {
     printf("[debug] wl_subcompositor not available, cannot create overlay\n");
     return;
   }
-  wp_wl_output_t *primary = state->output_count > 0 ? &state->outputs[0] : NULL;
+  wp_wl_output_t *primary = first_output(state);
   if (!primary || !primary->surface) {
     return;
   }

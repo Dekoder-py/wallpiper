@@ -31,15 +31,43 @@ static uint32_t min_u32(uint32_t a, uint32_t b) { return a < b ? a : b; }
 #define MIN_U32(a, b) min_u32((uint32_t)(a), (uint32_t)(b))
 
 wp_wl_output_t *wp_wl_add_output(wp_wl_state_t *state,
-                                 struct wl_output *output) {
-  if (state->output_count >= WP_WL_MAX_OUTPUTS) {
-    return NULL;
+                                 struct wl_output *output,
+                                 uint32_t global_name) {
+  wp_wl_output_t *out = NULL;
+  for (size_t i = 0; i < state->output_count; i++) {
+    if (!state->outputs[i].output) {
+      out = &state->outputs[i];
+      break;
+    }
   }
-  wp_wl_output_t *out = &state->outputs[state->output_count++];
+  if (!out) {
+    if (state->output_count >= WP_WL_MAX_OUTPUTS) {
+      return NULL;
+    }
+    out = &state->outputs[state->output_count++];
+  }
+  memset(out, 0, sizeof(*out));
   out->state = state;
   out->output = output;
+  out->global_name = global_name;
   out->scale = 1.0;
   return out;
+}
+
+static void destroy_wl_output(struct wl_output *output) {
+  if (wl_output_get_version(output) >= WL_OUTPUT_RELEASE_SINCE_VERSION) {
+    wl_output_release(output);
+  } else {
+    wl_output_destroy(output);
+  }
+}
+
+void wp_wl_remove_output(wp_wl_output_t *out) {
+  printf("output=%p \"%s\" removed\n", (void *)out->output, out->name);
+  wp_wl_destroy_layer_surface(out);
+  wp_wl_park_output_buffers(out);
+  destroy_wl_output(out->output);
+  memset(out, 0, sizeof(*out));
 }
 
 static void registry_global(void *data, struct wl_registry *registry,
@@ -80,21 +108,28 @@ static void registry_global(void *data, struct wl_registry *registry,
     struct wl_output *output =
         wl_registry_bind(registry, name, &wl_output_interface,
                          MIN_U32(version, wl_output_interface.version));
-    wp_wl_output_t *out = wp_wl_add_output(state, output);
+    wp_wl_output_t *out = wp_wl_add_output(state, output, name);
     if (out) {
       wp_wl_attach_output_listener(out);
     } else {
       printf("wl_output %u ignored: WP_WL_MAX_OUTPUTS (%d) already reached\n",
              name, WP_WL_MAX_OUTPUTS);
+      destroy_wl_output(output);
     }
   }
 }
 
 static void registry_global_remove(void *data, struct wl_registry *registry,
                                    uint32_t name) {
-  (void)data;
   (void)registry;
-  (void)name;
+  wp_wl_state_t *state = data;
+  for (size_t i = 0; i < state->output_count; i++) {
+    wp_wl_output_t *out = &state->outputs[i];
+    if (out->output && out->global_name == name) {
+      wp_wl_remove_output(out);
+      return;
+    }
+  }
 }
 
 static const struct wl_registry_listener REGISTRY_LISTENER = {

@@ -24,7 +24,6 @@
 #include "state_internal.h"
 
 #include <stdio.h>
-#include <stdlib.h>
 
 #define WP_WL_KEYBOARD_INTERACTIVITY_NONE 0
 
@@ -43,13 +42,23 @@ static void layer_surface_configure(void *data,
   }
   printf("configure: output=%p %ux%u\n", (void *)out->output,
          out->configured_width, out->configured_height);
+
+  out->configured = true;
+  if (out->has_current_source) {
+    wp_wl_start_frame_loop(out);
+  }
 }
 
 static void layer_surface_closed(void *data,
                                  struct zwlr_layer_surface_v1 *surface) {
-  (void)data;
   (void)surface;
-  exit(0);
+  wp_wl_output_t *out = data;
+  /* Sent when the output is unplugged, just before its global is removed.
+   * Only this output is affected; the others keep displaying. If the output
+   * stays around, its next wl_output.done creates a new surface. */
+  printf("layer surface closed for output=%p \"%s\"\n", (void *)out->output,
+         out->name);
+  wp_wl_destroy_layer_surface(out);
 }
 
 static const struct zwlr_layer_surface_v1_listener LAYER_SURFACE_LISTENER = {
@@ -126,6 +135,33 @@ void wp_wl_output_ready(wp_wl_output_t *out) {
          (void *)out->output, out->x, out->y, out->width, out->height);
 }
 
+void wp_wl_destroy_layer_surface(wp_wl_output_t *out) {
+  if (!out->surface) {
+    return;
+  }
+  /* The debug overlay may be a subsurface of this surface. It is recreated on
+   * a remaining output at the next redraw. */
+  wp_wl_destroy_debug_surface(out->state);
+
+  if (out->frame_callback) {
+    wl_callback_destroy(out->frame_callback);
+    out->frame_callback = NULL;
+  }
+  if (out->viewport) {
+    wp_viewport_destroy(out->viewport);
+    out->viewport = NULL;
+  }
+  zwlr_layer_surface_v1_destroy(out->layer_surface);
+  out->layer_surface = NULL;
+  wl_surface_destroy(out->surface);
+  out->surface = NULL;
+
+  out->configured = false;
+  out->configured_width = 0;
+  out->configured_height = 0;
+  out->frame_loop_running = false;
+}
+
 static void output_geometry(void *data, struct wl_output *output, int32_t x,
                             int32_t y, int32_t physical_width,
                             int32_t physical_height, int32_t subpixel,
@@ -200,8 +236,10 @@ void wp_wl_attach_output_listener(wp_wl_output_t *out) {
 static void frame_callback_done(void *data, struct wl_callback *callback,
                                 uint32_t callback_data) {
   (void)callback_data;
+  wp_wl_output_t *out = data;
   wl_callback_destroy(callback);
-  wp_wl_refresh_buffer(data);
+  out->frame_callback = NULL;
+  wp_wl_refresh_buffer(out);
 }
 
 static const struct wl_callback_listener FRAME_CALLBACK_LISTENER = {
@@ -209,6 +247,9 @@ static const struct wl_callback_listener FRAME_CALLBACK_LISTENER = {
 };
 
 void wp_wl_request_frame_callback(wp_wl_output_t *out) {
-  struct wl_callback *callback = wl_surface_frame(out->surface);
-  wl_callback_add_listener(callback, &FRAME_CALLBACK_LISTENER, out);
+  if (out->frame_callback) {
+    wl_callback_destroy(out->frame_callback);
+  }
+  out->frame_callback = wl_surface_frame(out->surface);
+  wl_callback_add_listener(out->frame_callback, &FRAME_CALLBACK_LISTENER, out);
 }

@@ -85,13 +85,20 @@ typedef struct {
   int32_t geom_x;
   int32_t geom_y;
   int fd;
+  /* Set when the buffer was displayed on an output that has since been
+   * unplugged: the name of that output. Empty for ordinary queued buffers. */
+  bool parked;
+  char parked_output[64];
 } wp_wl_pending_buf_t;
 
 typedef struct wp_wl_state wp_wl_state_t;
 
+/* An entry whose output is NULL is free: its output was unplugged. Entries
+ * never move, since Wayland listeners hold pointers to them. */
 typedef struct {
   wp_wl_state_t *state;
   struct wl_output *output;
+  uint32_t global_name;
   bool known;
   char name[64];
   int32_t x;
@@ -106,6 +113,8 @@ typedef struct {
   struct wl_surface *surface;
   struct zwlr_layer_surface_v1 *layer_surface;
   struct wp_viewport *viewport;
+  struct wl_callback *frame_callback;
+  bool configured;
   uint32_t configured_width;
   uint32_t configured_height;
 
@@ -132,7 +141,7 @@ struct wp_wl_state {
   wp_monitor_geometry_t geometry;
 
   wp_wl_output_t outputs[WP_WL_MAX_OUTPUTS];
-  size_t output_count;
+  size_t output_count; /* entries ever used, including free ones */
 
   wp_wl_pending_buf_t pending_bufs[WP_WL_MAX_CAPTURE_CHANNELS]
                                   [WP_WL_CAPTURE_SLOT_COUNT];
@@ -157,25 +166,31 @@ bool wp_wl_detect_geometry(wp_wl_try_geometry_fn try_fn,
 
 void wp_wl_bind_globals(wp_wl_state_t *state);
 wp_wl_output_t *wp_wl_add_output(wp_wl_state_t *state,
-                                 struct wl_output *output);
+                                 struct wl_output *output,
+                                 uint32_t global_name);
+void wp_wl_remove_output(wp_wl_output_t *out);
 void wp_wl_attach_output_listener(wp_wl_output_t *out);
 void wp_wl_output_ready(wp_wl_output_t *out);
+void wp_wl_destroy_layer_surface(wp_wl_output_t *out);
 void wp_wl_request_frame_callback(wp_wl_output_t *out);
 
 void wp_wl_refresh_geometry(wp_wl_state_t *state);
 wp_wl_output_t *wp_wl_find_output_for_channel(wp_wl_state_t *state,
                                               uint32_t channel);
+void wp_wl_park_output_buffers(wp_wl_output_t *out);
 void wp_wl_retry_pending_bufs(wp_wl_state_t *state);
 void wp_wl_set_current_source(wp_wl_output_t *out, wp_wl_source_t source);
 void wp_wl_handle_capture_event(wp_wl_state_t *state,
                                 const wp_capture_event_t *event);
 void wp_wl_detach(wp_wl_state_t *state);
+void wp_wl_start_frame_loop(wp_wl_output_t *out);
 void wp_wl_refresh_buffer(wp_wl_output_t *out);
 
 void wp_wl_set_debug_enabled(wp_wl_state_t *state, bool enabled);
 void wp_wl_maybe_redraw_debug(wp_wl_state_t *state);
 void wp_wl_draw_debug_overlay(wp_wl_state_t *state);
 void wp_wl_ensure_debug_surface(wp_wl_state_t *state);
+void wp_wl_destroy_debug_surface(wp_wl_state_t *state);
 
 struct wl_buffer *wp_wl_create_dmabuf_buffer(wp_wl_state_t *state, int fd,
                                              uint32_t width, uint32_t height,
