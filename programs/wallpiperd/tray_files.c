@@ -175,15 +175,13 @@ bool wp_tray_parse_icon_file(const uint8_t *buf, size_t len,
     return false;
   }
   const uint8_t *bgra = buf + pixels_start;
+  /* WE's tray glyph is solid black with its shape in the alpha channel, which is
+   * unreadable on dark panels. Keep the alpha and paint it white. */
   for (size_t i = 0; i < pixel_count; i++) {
-    uint8_t b = bgra[i * 4 + 0];
-    uint8_t g = bgra[i * 4 + 1];
-    uint8_t r = bgra[i * 4 + 2];
-    uint8_t a = bgra[i * 4 + 3];
-    argb[i * 4 + 0] = a;
-    argb[i * 4 + 1] = r;
-    argb[i * 4 + 2] = g;
-    argb[i * 4 + 3] = b;
+    argb[i * 4 + 0] = bgra[i * 4 + 3];
+    argb[i * 4 + 1] = 0xff;
+    argb[i * 4 + 2] = 0xff;
+    argb[i * 4 + 3] = 0xff;
   }
 
   out->width = width;
