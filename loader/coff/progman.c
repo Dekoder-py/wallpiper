@@ -23,6 +23,7 @@
 
 #include "progman.h"
 #include "cursor.h"
+#include "display.h"
 #include "foreground.h"
 #include "ipc_triggers.h"
 #include "menu.h"
@@ -43,6 +44,17 @@ static FindWindowW_t real_FindWindowW;
 static BOOL fake_progman_family_alive(void) {
   return g_fake_progman && IsWindow(g_fake_progman) && g_fake_empty_workerw &&
          IsWindow(g_fake_empty_workerw);
+}
+
+static void get_virtual_screen(int *x, int *y, int *w, int *h) {
+  *x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+  *y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+  *w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+  *h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  if (*w <= 0)
+    *w = 1920;
+  if (*h <= 0)
+    *h = 1080;
 }
 
 static void create_fake_progman_family(void) {
@@ -67,15 +79,8 @@ static void create_fake_progman_family(void) {
       CreateWindowExW(0, L"SHELLDLL_DefView", L"", WS_CHILD, 0, 0, 0, 0,
                       g_fake_icon_workerw, NULL, hinst, NULL);
 
-  int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-  int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-  int sw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-  int sh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-  if (sw <= 0)
-    sw = 1920;
-  if (sh <= 0)
-    sh = 1080;
-
+  int vx, vy, sw, sh;
+  get_virtual_screen(&vx, &vy, &sw, &sh);
   g_fake_empty_workerw = CreateWindowExW(0, L"WorkerW", L"", WS_POPUP, vx, vy,
                                          sw, sh, NULL, NULL, hinst, NULL);
 
@@ -148,6 +153,16 @@ void reassert_workerw_zorder(void) {
   }
 }
 
+void resize_workerw_to_virtual_screen(void) {
+  if (!g_fake_empty_workerw) {
+    return;
+  }
+  int x, y, w, h;
+  get_virtual_screen(&x, &y, &w, &h);
+  SetWindowPos(g_fake_empty_workerw, NULL, x, y, w, h,
+               SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 static HWND WINAPI fake_FindWindowW(LPCWSTR lpClassName, LPCWSTR lpWindowName) {
   if (lpClassName && !IS_INTRESOURCE(lpClassName) && !lpWindowName &&
       lstrcmpW(lpClassName, L"Progman") == 0) {
@@ -190,4 +205,5 @@ void install_progman_hook(void) {
   install_cursor_hooks();
   install_foreground_hooks();
   install_window_visibility_hooks();
+  install_display_watcher();
 }

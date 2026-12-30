@@ -129,6 +129,7 @@ typedef int (*FARPROC)(void);
 typedef LRESULT (*WNDPROC)(HWND, UINT, WPARAM, LPARAM);
 typedef INT_PTR (*DLGPROC)(HWND, UINT, WPARAM, LPARAM);
 typedef INT_PTR (*WNDENUMPROC)(HWND, LPARAM);
+typedef struct HMONITOR__ *HMONITOR;
 typedef unsigned char BOOLEAN;
 typedef void (*WAITORTIMERCALLBACK)(PVOID, BOOLEAN);
 

@@ -55,6 +55,7 @@ typedef struct tagRECT {
   LONG bottom;
 } RECT, *LPRECT;
 typedef const RECT *LPCRECT;
+typedef INT_PTR (*MONITORENUMPROC)(HMONITOR, HDC, LPRECT, LPARAM);
 
 typedef struct tagBITMAP {
   LONG bmType;

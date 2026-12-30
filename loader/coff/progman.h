@@ -30,6 +30,7 @@ extern HWND g_fake_icon_workerw;
 extern HWND g_fake_empty_workerw;
 
 void reassert_workerw_zorder(void);
+void resize_workerw_to_virtual_screen(void);
 void install_progman_hook(void);
 
 #endif

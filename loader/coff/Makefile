@@ -43,6 +43,7 @@ SRCS := \
 	ipc_triggers.c \
 	cursor.c \
 	foreground.c \
+	display.c \
 	dwm_exports.c \
 	waitobj.c \
 	spawn.c \
