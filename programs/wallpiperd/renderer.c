@@ -31,6 +31,7 @@
 #include "vk_layer.h"
 
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +44,27 @@
 #include "wallpiper/fsutil.h"
 #include "wallpiper/protocol.h"
 #include "wallpiper/steam_paths.h"
+
+#define RENDERER_LOG_PATH "/tmp/wallpiperd-renderer.log"
+
+#define RESPAWN_DELAY_SEC 2
+/* A run shorter than this counts as a failed start. */
+#define RESPAWN_MIN_UPTIME_SEC 60
+#define RESPAWN_MAX_FAST_FAILURES 3
+
+static pthread_mutex_t g_spawn_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static pthread_mutex_t g_respawn_mutex = PTHREAD_MUTEX_INITIALIZER;
+static bool g_respawn_disabled = false;
+static int g_wrapper_pid = 0;
+static time_t g_wrapper_started_at = 0;
+static int g_fast_failures = 0;
+
+static time_t monotonic_seconds(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec;
+}
 
 static bool ensure_compatdata_dir(char *out, size_t out_len) {
   char err[256];
@@ -203,7 +225,7 @@ static bool discover_new_renderer_pid(const wp_pid_list_t *pre_spawn,
   return false;
 }
 
-void wp_renderer_spawn(void) {
+static void renderer_spawn_locked(void) {
   printf("spawning wallpaper-engine...\n");
 
   int old_wrapper_pid;
@@ -216,8 +238,9 @@ void wp_renderer_spawn(void) {
   wp_pid_list_t pre_spawn_renderers;
   wp_find_renderer_pids(&pre_spawn_renderers);
 
-  int logfd =
-      open("/tmp/wallpiperd-renderer.log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  /* Keep the previous run's log, it says why that run died. */
+  rename(RENDERER_LOG_PATH, RENDERER_LOG_PATH ".old");
+  int logfd = open(RENDERER_LOG_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (logfd < 0) {
     printf("failed to create renderer logfile\n");
     return;
@@ -253,7 +276,22 @@ void wp_renderer_spawn(void) {
     return;
   }
 
+  /* Held across the fork so the reaper cannot see the child exit before its pid
+   * is recorded. */
+  pthread_mutex_lock(&g_respawn_mutex);
+  if (g_respawn_disabled) {
+    pthread_mutex_unlock(&g_respawn_mutex);
+    close(logfd);
+    return;
+  }
   pid_t pid = fork();
+  if (pid > 0) {
+    g_wrapper_pid = (int)pid;
+    g_wrapper_started_at = monotonic_seconds();
+  }
+  if (pid != 0) {
+    pthread_mutex_unlock(&g_respawn_mutex);
+  }
   if (pid < 0) {
     printf("failed to spawn: fork failed\n");
     close(logfd);
@@ -385,5 +423,63 @@ void wp_renderer_swap(void) {
   wp_find_renderer_pids(&existing);
   if (existing.count == 0) {
     wp_renderer_spawn();
+  }
+}
+
+void wp_renderer_spawn(void) {
+  pthread_mutex_lock(&g_spawn_mutex);
+  renderer_spawn_locked();
+  pthread_mutex_unlock(&g_spawn_mutex);
+}
+
+void wp_renderer_disable_respawn(void) {
+  pthread_mutex_lock(&g_respawn_mutex);
+  g_respawn_disabled = true;
+  pthread_mutex_unlock(&g_respawn_mutex);
+}
+
+static void *respawn_thread_main(void *arg) {
+  (void)arg;
+  sleep(RESPAWN_DELAY_SEC);
+  /* Does nothing if Wallpaper Engine already relaunched itself. */
+  wp_renderer_swap();
+  return NULL;
+}
+
+void wp_renderer_on_child_exit(int pid, int status) {
+  pthread_mutex_lock(&g_respawn_mutex);
+  if (pid != g_wrapper_pid) {
+    pthread_mutex_unlock(&g_respawn_mutex);
+    return;
+  }
+  g_wrapper_pid = 0;
+
+  long uptime = (long)(monotonic_seconds() - g_wrapper_started_at);
+  bool clean = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  if (WIFSIGNALED(status)) {
+    printf("wallpaper-engine was killed by signal %d after %lds\n",
+           WTERMSIG(status), uptime);
+  } else {
+    printf("wallpaper-engine exited with code %d after %lds\n",
+           WEXITSTATUS(status), uptime);
+  }
+
+  bool respawn = !clean && !g_respawn_disabled;
+  if (respawn) {
+    g_fast_failures = uptime < RESPAWN_MIN_UPTIME_SEC ? g_fast_failures + 1 : 0;
+    if (g_fast_failures >= RESPAWN_MAX_FAST_FAILURES) {
+      printf("wallpaper-engine keeps failing to start, not restarting it\n");
+      respawn = false;
+    }
+  }
+  pthread_mutex_unlock(&g_respawn_mutex);
+
+  if (!respawn) {
+    return;
+  }
+  printf("restarting wallpaper-engine\n");
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, respawn_thread_main, NULL) == 0) {
+    pthread_detach(thread);
   }
 }

@@ -25,3 +25,8 @@
 
 void wp_renderer_spawn(void);
 void wp_renderer_swap(void);
+
+/* Restarts Wallpaper Engine if the child that exited was its Proton wrapper and
+ * it did not exit cleanly. */
+void wp_renderer_on_child_exit(int pid, int status);
+void wp_renderer_disable_respawn(void);

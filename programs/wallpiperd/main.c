@@ -248,7 +248,7 @@ static void run(void) {
   printf("wallpiperd starting\n");
 
   wp_ignore_sigpipe();
-  wp_reap_children_forever();
+  wp_reap_children_forever(wp_renderer_on_child_exit);
   wp_install_shutdown_handler(wp_cleanup);
 
   wp_write_vk_layer_manifest();

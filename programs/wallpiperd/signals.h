@@ -25,6 +25,9 @@
 
 typedef void (*wp_shutdown_fn)(void);
 
-void wp_reap_children_forever(void);
+/* Called on the reaper thread for every child that exits. */
+typedef void (*wp_child_exit_fn)(int pid, int status);
+
+void wp_reap_children_forever(wp_child_exit_fn on_exit);
 void wp_install_shutdown_handler(wp_shutdown_fn on_shutdown);
 void wp_ignore_sigpipe(void);

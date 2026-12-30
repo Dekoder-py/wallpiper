@@ -29,6 +29,8 @@
 #include <stdlib.h>
 #include <sys/wait.h>
 
+static wp_child_exit_fn g_child_exit_fn = NULL;
+
 static void *sigchld_thread_main(void *arg) {
   (void)arg;
 
@@ -47,13 +49,18 @@ static void *sigchld_thread_main(void *arg) {
       if (pid <= 0) {
         break;
       }
+      if (g_child_exit_fn) {
+        g_child_exit_fn((int)pid, status);
+      }
     }
   }
 
   return NULL;
 }
 
-void wp_reap_children_forever(void) {
+void wp_reap_children_forever(wp_child_exit_fn on_exit) {
+  g_child_exit_fn = on_exit;
+
   sigset_t set;
   sigemptyset(&set);
   sigaddset(&set, SIGCHLD);
