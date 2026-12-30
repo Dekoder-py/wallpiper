@@ -89,6 +89,16 @@ void wp_surface_xid_register(VkSurfaceKHR surface, unsigned long xid) {
   pthread_mutex_unlock(&g_surface_xid_mutex);
 }
 
+static void wp_surface_xid_unregister(VkSurfaceKHR surface) {
+  pthread_mutex_lock(&g_surface_xid_mutex);
+  for (size_t i = 0; i < WP_MAX_TRACKED_SURFACES; i++) {
+    if (g_surface_xids[i].in_use && g_surface_xids[i].surface == surface) {
+      g_surface_xids[i].in_use = false;
+    }
+  }
+  pthread_mutex_unlock(&g_surface_xid_mutex);
+}
+
 bool wp_surface_xid_lookup(VkSurfaceKHR surface, unsigned long *out_xid) {
   bool found = false;
   pthread_mutex_lock(&g_surface_xid_mutex);
@@ -133,6 +143,7 @@ static PFN_vkEnumeratePhysicalDevices g_next_enumerate_physical_devices = NULL;
 static PFN_vkEnumeratePhysicalDeviceGroups
     g_next_enumerate_physical_device_groups = NULL;
 static PFN_wp_vkCreateXlibSurfaceKHR g_next_create_xlib_surface_khr = NULL;
+static PFN_vkDestroySurfaceKHR g_next_destroy_surface_khr = NULL;
 
 void wp_global_instance_set(VkInstance instance,
                             PFN_vkGetInstanceProcAddr next_gipa) {
@@ -168,6 +179,8 @@ void wp_global_instance_set(VkInstance instance,
   }
   g_next_create_xlib_surface_khr = (PFN_wp_vkCreateXlibSurfaceKHR)next_gipa(
       instance, "vkCreateXlibSurfaceKHR");
+  g_next_destroy_surface_khr =
+      (PFN_vkDestroySurfaceKHR)next_gipa(instance, "vkDestroySurfaceKHR");
 }
 
 /* Parses "major:minor" (e.g. "226:1") */
@@ -317,6 +330,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL wp_CreateXlibSurfaceKHR(
   return res;
 }
 
+/* Wallpaper Engine makes new surfaces every time it rebuilds its wallpapers, so
+ * forget the old ones or the table fills up. */
+static VKAPI_ATTR void VKAPI_CALL
+wp_DestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface,
+                     const VkAllocationCallbacks *pAllocator) {
+  wp_surface_xid_unregister(surface);
+  if (g_next_destroy_surface_khr) {
+    g_next_destroy_surface_khr(instance, surface, pAllocator);
+  }
+}
+
 bool wp_global_instance_get_memory_properties(
     VkPhysicalDevice pd, VkPhysicalDeviceMemoryProperties *out) {
   if (!g_get_physical_device_memory_properties) {
@@ -454,6 +478,7 @@ VKAPI_ATTR void VKAPI_CALL wp_DestroyInstance(
     g_next_enumerate_physical_devices = NULL;
     g_next_enumerate_physical_device_groups = NULL;
     g_next_create_xlib_surface_khr = NULL;
+    g_next_destroy_surface_khr = NULL;
   }
 }
 
@@ -586,6 +611,7 @@ vkGetInstanceProcAddr(VkInstance instance, const char *pName) {
        (PFN_vkVoidFunction)wp_EnumeratePhysicalDeviceGroups},
       {"vkGetDeviceProcAddr", (PFN_vkVoidFunction)vkGetDeviceProcAddr},
       {"vkCreateXlibSurfaceKHR", (PFN_vkVoidFunction)wp_CreateXlibSurfaceKHR},
+      {"vkDestroySurfaceKHR", (PFN_vkVoidFunction)wp_DestroySurfaceKHR},
   };
   for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
     if (strcmp(pName, table[i].name) == 0) {
